@@ -20,35 +20,7 @@ class Agent:
         self.trainer = QTrainer(self.model, lr=LR, gamma=self.gamma)
 
     def is_trap(self, game, point):
-        if game.is_collision(point):
-            return True
-        
-        # BFS ile alan kontrolü (Dead-end check)
-        queue = deque([point])
-        visited = {point}
-        visited.update(game.snake)
-        
-        count = 0
-        limit = len(game.snake) + 5
-        
-        while queue:
-            curr = queue.popleft()
-            count += 1
-            if count > limit:
-                return False
-            
-            for d in [(0, BLOCK_SIZE), (0, -BLOCK_SIZE), (BLOCK_SIZE, 0), (-BLOCK_SIZE, 0)]:
-                neighbor = Point(curr.x + d[0], curr.y + d[1])
-                
-                # Sınır kontrolü
-                if neighbor.x > game.w - BLOCK_SIZE or neighbor.x < 0 or neighbor.y > game.h - BLOCK_SIZE or neighbor.y < 0:
-                    continue
-                
-                if neighbor not in visited:
-                    visited.add(neighbor)
-                    queue.append(neighbor)
-                    
-        return True
+        return not game.is_safe_point(point)
 
     def get_state(self, game):
         head = game.snake[0]
@@ -111,20 +83,51 @@ class Agent:
     def train_short_memory(self, state, action, reward, next_state, done):
         self.trainer.train_step(state, action, reward, next_state, done)
 
-    def get_action(self, state):
-        # Epsilon-Greedy Stratejisi: Başlangıçta rastgele hareket et, sonra öğrendiklerini kullan
-        self.epsilon = 80 - self.n_games
+    def get_action(self, state, game=None):
+        # Epsilon-Greedy Stratejisi: Başlangıçta rastgele keşfet, zamanla modele bırak
+        self.epsilon = max(0, 80 - self.n_games)
         if self.model_loaded:
             self.epsilon = 0
 
-        final_move = [0,0,0]
+        # Hamilton döngüsüne göre güvenli hamleleri belirle (0: Düz, 1: Sağ, 2: Sol)
+        # Kalkan (Action Masking): Yalnızca intihar/tuzak olmayan hamleler seçilebilir
+        safe_moves = [0, 1, 2]
+        if game is not None:
+            clock_wise = [Direction.RIGHT, Direction.DOWN, Direction.LEFT, Direction.UP]
+            idx = clock_wise.index(game.direction)
+            directions = [
+                clock_wise[idx],              # Düz
+                clock_wise[(idx + 1) % 4],    # Sağ
+                clock_wise[(idx - 1) % 4]     # Sol
+            ]
+            candidate_safe = []
+            for action_idx, d in enumerate(directions):
+                x, y = game.head.x, game.head.y
+                if d == Direction.RIGHT: x += BLOCK_SIZE
+                elif d == Direction.LEFT: x -= BLOCK_SIZE
+                elif d == Direction.DOWN: y += BLOCK_SIZE
+                elif d == Direction.UP: y -= BLOCK_SIZE
+                pt = Point(x, y)
+                if game.is_safe_point(pt):
+                    candidate_safe.append(action_idx)
+            if candidate_safe:
+                safe_moves = candidate_safe
+
+        final_move = [0, 0, 0]
+        # 1. Keşif (Exploration): Güvenli seçenekler arasından tamamen rastgele dene
         if random.randint(0, 200) < self.epsilon:
-            move = random.randint(0, 2)
+            move = random.choice(safe_moves)
             final_move[move] = 1
+        # 2. Sömürü (Exploitation): Kararı tamamen yapay sinir ağına (Q-Net) bırak
         else:
             state0 = torch.tensor(state, dtype=torch.float)
             prediction = self.model(state0)
-            move = torch.argmax(prediction).item()
+            # Güvensiz/ölümcül hamleleri maskele (Action Masking)
+            masked_pred = prediction.clone()
+            for i in range(3):
+                if i not in safe_moves:
+                    masked_pred[i] = -float('inf')
+            move = torch.argmax(masked_pred).item()
             final_move[move] = 1
 
         return final_move
@@ -140,8 +143,8 @@ def train(w=640, h=480):
         # Eski durumu al
         state_old = agent.get_state(game)
 
-        # Hareketi belirle
-        final_move = agent.get_action(state_old)
+        # Hareketi belirle (güvenlik kalkanı için game nesnesi ile)
+        final_move = agent.get_action(state_old, game)
 
         # Hareketi uygula ve yeni durumu al
         reward, done, score = game.play_step(final_move)

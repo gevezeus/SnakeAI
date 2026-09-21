@@ -22,10 +22,31 @@ BLACK = (0,0,0)
 BLOCK_SIZE = 20
 SPEED = 100
 
+def hamiltonian_cycle(width, height):
+    """Her kareyi tam bir kez ziyaret eden ve başladığı yere dönen döngü."""
+    if min(width, height) < 4 or (width % 2 and height % 2):
+        raise ValueError("Boyutlar en az 4 olmalı ve en az bir boyut çift olmalıdır")
+    if height % 2:
+        return [(y, x) for x, y in hamiltonian_cycle(height, width)]
+    path = [(0, 0)]
+    for y in range(height):
+        xs = range(1, width) if y % 2 == 0 else range(width - 1, 0, -1)
+        path.extend((x, y) for x in xs)
+    path.extend((0, y) for y in range(height - 1, 0, -1))
+    return path
+
 class SnakeGameAI:
     def __init__(self, w=640, h=480):
         self.w = int(w)
         self.h = int(h)
+        self.grid_w = self.w // BLOCK_SIZE
+        self.grid_h = self.h // BLOCK_SIZE
+        self.capacity = self.grid_w * self.grid_h
+
+        # Hamilton döngüsünü ve koordinat indekslerini oluştur
+        raw_cycle = hamiltonian_cycle(self.grid_w, self.grid_h)
+        self.cycle = [Point(x * BLOCK_SIZE, y * BLOCK_SIZE) for x, y in raw_cycle]
+        self.cycle_indices = {pt: idx for idx, pt in enumerate(self.cycle)}
         
         # Sadece temel pygame modüllerini başlatıyoruz
         pygame.init()
@@ -36,16 +57,55 @@ class SnakeGameAI:
         self.reset()
 
     def reset(self):
-        self.direction = Direction.RIGHT
-        self.head = Point((self.w // 2 // BLOCK_SIZE) * BLOCK_SIZE, 
-                          (self.h // 2 // BLOCK_SIZE) * BLOCK_SIZE)
-        self.snake = [self.head, 
-                      Point(self.head.x-BLOCK_SIZE, self.head.y),
-                      Point(self.head.x-(2*BLOCK_SIZE), self.head.y)]
+        # Yılanı döngü üzerinde sıralı ve güvenli başlat
+        mid_pt = Point((self.grid_w // 2) * BLOCK_SIZE, (self.grid_h // 2) * BLOCK_SIZE)
+        start = self.cycle_indices.get(mid_pt, 0)
+        self.head = self.cycle[start]
+        self.snake = [self.cycle[(start - i) % self.capacity] for i in range(3)]
+        
+        # Yönü döngü yönüne göre ayarla
+        dx = self.head.x - self.snake[1].x
+        dy = self.head.y - self.snake[1].y
+        if dx > 0: self.direction = Direction.RIGHT
+        elif dx < 0: self.direction = Direction.LEFT
+        elif dy > 0: self.direction = Direction.DOWN
+        else: self.direction = Direction.UP
+
         self.score = 0
         self.food = None
         self._place_food()
         self.frame_iteration = 0
+
+    def is_safe_point(self, pt):
+        """Hamilton döngüsü invariantı ile noktanın güvenli olup olmadığını doğrular."""
+        # 1. Duvar veya gövde çarpışması kontrolü
+        if self.is_collision(pt):
+            return False
+        
+        if pt not in self.cycle_indices or self.head not in self.cycle_indices:
+            return not self.is_collision(pt)
+
+        head_idx = self.cycle_indices[self.head]
+        target_idx = self.cycle_indices[pt]
+        tail_idx = self.cycle_indices[self.snake[-1]]
+
+        advance = (target_idx - head_idx) % self.capacity
+        tail_distance = (tail_idx - head_idx) % self.capacity
+
+        # Normal döngü adımı her zaman güvenlidir (advance == 1)
+        if advance == 1:
+            return True
+
+        # Yem mesafesi: Kestirme yemi asla atlamamalıdır
+        food_distance = self.capacity
+        if self.food is not None and self.food in self.cycle_indices:
+            food_distance = (self.cycle_indices[self.food] - head_idx) % self.capacity
+
+        # Güvenli kestirme: kuyruğu aşmamalı VE yemi atlamamalıdır
+        if advance < tail_distance and advance <= food_distance:
+            return True
+
+        return False
 
     def _place_food(self):
         x = random.randint(0, (self.w-BLOCK_SIZE )//BLOCK_SIZE )*BLOCK_SIZE 
